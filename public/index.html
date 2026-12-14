@@ -119,6 +119,28 @@
       return Math.max(0, 1 - avgDiff / 100);
     }
 
+    function framingScore(landmarks, imgWidth, imgHeight) {
+      if (!landmarks || landmarks.length < 33) return 0;
+      const L = landmarks;
+      const vis = (i) => L[i]?.visibility || 0;
+      // Key points for framing
+      const points = [0, 11, 12, 15, 16, 23, 24].filter(i => vis(i) > 0.3);
+      if (points.length < 3) return 0;
+      let minX = 1, maxX = 0, minY = 1, maxY = 0;
+      points.forEach(i => {
+        minX = Math.min(minX, L[i].x);
+        maxX = Math.max(maxX, L[i].x);
+        minY = Math.min(minY, L[i].y);
+        maxY = Math.max(maxY, L[i].y);
+      });
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      // Prefer person roughly centered and not cut off
+      const centerScore = 1 - Math.hypot(centerX - 0.5, centerY - 0.5) * 1.5;
+      const sizeScore = Math.min(1, (maxX - minX) * (maxY - minY) * 4);
+      return Math.max(0, Math.min(1, centerScore * 0.6 + sizeScore * 0.4));
+    }
+
     function bestMatchScore(userPoses, refPoses) {
       if (!refPoses.length || !userPoses.length) return 0;
       const used = new Set();
@@ -130,15 +152,14 @@
           const sim = angleSimilarity(ref, userPoses[i]);
           if (sim > best) { best = sim; bestIdx = i; }
         }
-        if (bestIdx >= 0 && best > 0.2) {
+        if (bestIdx >= 0 && best > 0.15) {
           used.add(bestIdx);
           total += best;
           matched++;
         }
       }
       if (matched === 0) return 0;
-      const countFactor = Math.min(userPoses.length, refPoses.length) / Math.max(userPoses.length, refPoses.length, 1);
-      return (total / matched) * 0.9 + countFactor * 0.1;
+      return total / matched;
     }
 
     async function initPose() {
@@ -237,9 +258,13 @@
           let detail = '';
 
           if (referencePoses.length > 0 && userPoses.length > 0) {
-            const sim = bestMatchScore(userPoses, referencePoses);
-            score = Math.round(sim * 100);
-            detail = `${numPeople} people detected · pose match: ${score}%`;
+            const poseSim = bestMatchScore(userPoses, referencePoses);
+            const humanScore = Math.min(1, numPeople / Math.max(referencePoses.length, 1));
+            const frameScore = framingScore(bestRaw[0] || [], img.naturalWidth, img.naturalHeight);
+            // 30% Human + 40% Pose + 30% Framing
+            const combined = humanScore * 0.30 + poseSim * 0.40 + frameScore * 0.30;
+            score = Math.round(combined * 100);
+            detail = `${numPeople} people · pose ${(poseSim*100).toFixed(0)}% · framing ${(frameScore*100).toFixed(0)}%`;
           } else if (userPoses.length === 0) {
             score = 0;
             detail = 'No clear person detected in photo';
@@ -279,6 +304,7 @@
       const name = document.getElementById('challengeName');
       const desc = document.getElementById('challengeDesc');
       const submitBtn = document.getElementById('submitBtn');
+      const photoInput = document.getElementById('photoInput');
 
       if (data.currentChallenge === 0) {
         status.textContent = 'Waiting for admin to start the first challenge...';
@@ -293,7 +319,13 @@
         status.className = 'status active';
         name.textContent = ch.name;
         desc.textContent = ch.description;
-        submitBtn.disabled = !document.getElementById('photoInput').files[0];
+        // Clear previous photo so they must submit for the new challenge
+        photoInput.value = '';
+        document.getElementById('photoPreview').style.display = 'none';
+        document.getElementById('scoreDisplay').textContent = 'Ready';
+        document.getElementById('poseInfo').textContent = '';
+        currentScore = 0;
+        submitBtn.disabled = true;
       }
     }
 
