@@ -77,6 +77,7 @@
     async function loadState() {
       const res = await fetch('/api/state');
       const data = await res.json();
+      const refsChanged = JSON.stringify(currentReferences) !== JSON.stringify(data.references || {});
       currentReferences = data.references || {};
       const status = document.getElementById('currentStatus');
       if (data.currentChallenge === 0) {
@@ -84,7 +85,11 @@
       } else {
         status.textContent = `Current: Challenge ${data.currentChallenge}`;
       }
-      renderReferences();
+      // Only re-render reference section if the images actually changed
+      // (avoids clearing file inputs the admin just selected)
+      if (refsChanged || !document.getElementById('references').querySelector('input')) {
+        renderReferences();
+      }
       renderLeaderboard(data.rankings || []);
     }
 
