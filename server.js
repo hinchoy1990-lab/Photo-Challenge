@@ -29,9 +29,9 @@ const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } }); // 1
 let gameState = {
   currentChallenge: 0, // 0 = not started, 1-3 = active
   challenges: [
-    { id: 1, name: 'Challenge 1: Luffy Pose', description: 'Recreate the pose from the reference image' },
-    { id: 2, name: 'Challenge 2: Quirky Fun Combo', description: 'e.g. Dragon Ball Ginyu Force or JoJo pose' },
-    { id: 3, name: 'Challenge 3: Trending New Anime Pose', description: 'Popular recent anime group pose' }
+    { id: 1, name: '挑戰 1：占士邦', description: '半身特寫，西裝領結，單手持槍靠近臉部' },
+    { id: 2, name: '挑戰 2：神探俏嬌娃', description: '三人組合，踢腿與防禦動作，展現團隊氣勢' },
+    { id: 3, name: '挑戰 3：戰隊英雄', description: '五人戰隊姿勢，各有特色的動作與站位' }
   ],
   // Reference image URLs set by admin only
   references: {
