@@ -92,35 +92,38 @@
       if (!landmarks || landmarks.length < 33) return null;
       const L = landmarks;
       const vis = (i) => L[i]?.visibility || 0;
-      // Require key joints to be reasonably visible
-      if (vis(11) < 0.5 || vis(12) < 0.5 || vis(23) < 0.5 || vis(24) < 0.5) return null;
+      // Relaxed: only need shoulders and hips somewhat visible
+      if (vis(11) < 0.35 || vis(12) < 0.35 || vis(23) < 0.35 || vis(24) < 0.35) return null;
 
       const angles = [];
       // Elbows
-      if (vis(13) > 0.45 && vis(15) > 0.45) angles.push(angleBetween(L[11], L[13], L[15]));
-      if (vis(14) > 0.45 && vis(16) > 0.45) angles.push(angleBetween(L[12], L[14], L[16]));
+      if (vis(13) > 0.3 && vis(15) > 0.3) angles.push(angleBetween(L[11], L[13], L[15]));
+      if (vis(14) > 0.3 && vis(16) > 0.3) angles.push(angleBetween(L[12], L[14], L[16]));
       // Shoulders
-      if (vis(13) > 0.45) angles.push(angleBetween(L[23], L[11], L[13]));
-      if (vis(14) > 0.45) angles.push(angleBetween(L[24], L[12], L[14]));
+      if (vis(13) > 0.3) angles.push(angleBetween(L[23], L[11], L[13]));
+      if (vis(14) > 0.3) angles.push(angleBetween(L[24], L[12], L[14]));
       // Knees
-      if (vis(25) > 0.45 && vis(27) > 0.45) angles.push(angleBetween(L[23], L[25], L[27]));
-      if (vis(26) > 0.45 && vis(28) > 0.45) angles.push(angleBetween(L[24], L[26], L[28]));
+      if (vis(25) > 0.3 && vis(27) > 0.3) angles.push(angleBetween(L[23], L[25], L[27]));
+      if (vis(26) > 0.3 && vis(28) > 0.3) angles.push(angleBetween(L[24], L[26], L[28]));
       // Hips
-      if (vis(25) > 0.45) angles.push(angleBetween(L[11], L[23], L[25]));
-      if (vis(26) > 0.45) angles.push(angleBetween(L[12], L[24], L[26]));
+      if (vis(25) > 0.3) angles.push(angleBetween(L[11], L[23], L[25]));
+      if (vis(26) > 0.3) angles.push(angleBetween(L[12], L[24], L[26]));
 
-      return angles.length >= 4 ? angles : null;
+      return angles.length >= 2 ? angles : null;
     }
 
     function angleSimilarity(anglesA, anglesB) {
-      if (!anglesA || !anglesB || anglesA.length !== anglesB.length) return 0;
+      if (!anglesA || !anglesB) return 0;
+      // Compare up to the shorter length so partial visibility still works
+      const len = Math.min(anglesA.length, anglesB.length);
+      if (len < 2) return 0;
       let totalDiff = 0;
-      for (let i = 0; i < anglesA.length; i++) {
+      for (let i = 0; i < len; i++) {
         totalDiff += Math.abs(anglesA[i] - anglesB[i]);
       }
-      const avgDiff = totalDiff / anglesA.length;
-      // Convert average degree difference to 0-1 score (0° = 1.0, 60°+ = 0)
-      return Math.max(0, 1 - avgDiff / 60);
+      const avgDiff = totalDiff / len;
+      // More forgiving: 0° = 100%, 90° = 0%
+      return Math.max(0, 1 - avgDiff / 90);
     }
 
     function bestMatchScore(userPoses, refPoses) {
@@ -134,7 +137,8 @@
           const sim = angleSimilarity(ref, userPoses[i]);
           if (sim > best) { best = sim; bestIdx = i; }
         }
-        if (bestIdx >= 0 && best > 0.45) {
+        // Lower threshold so real poses can score
+        if (bestIdx >= 0 && best > 0.25) {
           used.add(bestIdx);
           total += best;
           matched++;
@@ -142,7 +146,7 @@
       }
       if (matched === 0) return 0;
       const countFactor = Math.min(userPoses.length, refPoses.length) / Math.max(userPoses.length, refPoses.length, 1);
-      return (total / matched) * 0.92 + countFactor * 0.08;
+      return (total / matched) * 0.9 + countFactor * 0.1;
     }
 
     async function initPose() {
@@ -157,8 +161,8 @@
           },
           runningMode: "IMAGE",
           numPoses: 10,
-          minPoseDetectionConfidence: 0.5,
-          minPosePresenceConfidence: 0.5
+          minPoseDetectionConfidence: 0.35,
+          minPosePresenceConfidence: 0.35
         });
         document.getElementById('scoreDisplay').textContent = 'Ready';
       } catch (e) {
