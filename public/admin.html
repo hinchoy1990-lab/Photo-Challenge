@@ -12,6 +12,8 @@
     button { padding: 12px 20px; border-radius: 8px; border: none; background: #ec4899; color: white; font-weight: bold; cursor: pointer; margin-right: 8px; margin-top: 8px; }
     button.danger { background: #dc2626; }
     .status { font-size: 1.4rem; font-weight: bold; }
+    .status.started { color: #34d399; }
+    .status.waiting { color: #fbbf24; }
     .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
     .photo-card { background: #334155; border-radius: 8px; overflow: hidden; cursor: pointer; }
     .photo-card img { width: 100%; height: 150px; object-fit: cover; }
@@ -81,9 +83,11 @@
       currentReferences = data.references || {};
       const status = document.getElementById('currentStatus');
       if (data.currentChallenge === 0) {
-        status.textContent = 'Game not started — click Advance to begin Challenge 1';
+        status.textContent = '● Game not started — click Advance to begin';
+        status.className = 'status waiting';
       } else {
-        status.textContent = `Current: Challenge ${data.currentChallenge}`;
+        status.textContent = `● Game LIVE — Challenge ${data.currentChallenge}`;
+        status.className = 'status started';
       }
       // Only re-render reference section if the images actually changed
       // (avoids clearing file inputs the admin just selected)

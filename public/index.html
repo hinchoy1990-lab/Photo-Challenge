@@ -92,35 +92,31 @@
       if (!landmarks || landmarks.length < 33) return null;
       const L = landmarks;
       const vis = (i) => L[i]?.visibility || 0;
-      // Extremely relaxed for phone selfies
-      if (vis(11) < 0.15 && vis(12) < 0.15) return null;
+      // Need clear human joints
+      const keyVisible = [11,12,13,14,15,16,23,24].filter(i => vis(i) > 0.4).length;
+      if (keyVisible < 4) return null;
 
       const angles = [];
-      // Elbows
-      if (vis(13) > 0.1 && vis(15) > 0.1) angles.push(angleBetween(L[11], L[13], L[15]));
-      if (vis(14) > 0.1 && vis(16) > 0.1) angles.push(angleBetween(L[12], L[14], L[16]));
-      // Shoulders
-      if (vis(13) > 0.1 && vis(23) > 0.1) angles.push(angleBetween(L[23], L[11], L[13]));
-      if (vis(14) > 0.1 && vis(24) > 0.1) angles.push(angleBetween(L[24], L[12], L[14]));
-      // Any raised arm gets a simple flag angle
-      if ((vis(15) > 0.1 && L[15].y < L[11].y) || (vis(16) > 0.1 && L[16].y < L[12].y)) {
-        angles.push(45); // bonus for raised arm
-      }
+      if (vis(13) > 0.35 && vis(15) > 0.35) angles.push(angleBetween(L[11], L[13], L[15]));
+      if (vis(14) > 0.35 && vis(16) > 0.35) angles.push(angleBetween(L[12], L[14], L[16]));
+      if (vis(13) > 0.35 && vis(23) > 0.35) angles.push(angleBetween(L[23], L[11], L[13]));
+      if (vis(14) > 0.35 && vis(24) > 0.35) angles.push(angleBetween(L[24], L[12], L[14]));
+      if (vis(25) > 0.3 && vis(27) > 0.3 && vis(23) > 0.3) angles.push(angleBetween(L[23], L[25], L[27]));
+      if (vis(26) > 0.3 && vis(28) > 0.3 && vis(24) > 0.3) angles.push(angleBetween(L[24], L[26], L[28]));
 
-      return angles.length >= 1 ? angles : null;
+      return angles.length >= 2 ? angles : null;
     }
 
     function angleSimilarity(anglesA, anglesB) {
       if (!anglesA || !anglesB) return 0;
       const len = Math.min(anglesA.length, anglesB.length);
-      if (len < 1) return 0;
+      if (len < 2) return 0;
       let totalDiff = 0;
       for (let i = 0; i < len; i++) {
         totalDiff += Math.abs(anglesA[i] - anglesB[i]);
       }
       const avgDiff = totalDiff / len;
-      // Very forgiving curve
-      return Math.max(0, 1 - avgDiff / 180);
+      return Math.max(0, 1 - avgDiff / 100);
     }
 
     function bestMatchScore(userPoses, refPoses) {
@@ -134,7 +130,7 @@
           const sim = angleSimilarity(ref, userPoses[i]);
           if (sim > best) { best = sim; bestIdx = i; }
         }
-        if (bestIdx >= 0 && best > 0.05) {
+        if (bestIdx >= 0 && best > 0.2) {
           used.add(bestIdx);
           total += best;
           matched++;
@@ -142,9 +138,7 @@
       }
       if (matched === 0) return 0;
       const countFactor = Math.min(userPoses.length, refPoses.length) / Math.max(userPoses.length, refPoses.length, 1);
-      let raw = (total / matched) * 0.85 + countFactor * 0.15;
-      // Floor: if we matched anything, give at least 50%
-      return Math.max(raw, 0.5);
+      return (total / matched) * 0.9 + countFactor * 0.1;
     }
 
     async function initPose() {
