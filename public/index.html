@@ -75,6 +75,7 @@
     let poseLandmarker = null;
     let currentScore = 0;
     let referencePoses = [];
+    let referenceShotType = 'unknown';
     let currentReferences = {};
 
     function angleBetween(a, b, c) {
@@ -119,13 +120,24 @@
       return Math.max(0, 1 - avgDiff / 100);
     }
 
-    function framingScore(landmarks, imgWidth, imgHeight) {
+    function shotType(landmarks) {
+      if (!landmarks || landmarks.length < 33) return 'unknown';
+      const L = landmarks;
+      const vis = (i) => L[i]?.visibility || 0;
+      const hasHips = vis(23) > 0.3 || vis(24) > 0.3;
+      const hasKnees = vis(25) > 0.3 || vis(26) > 0.3;
+      const hasAnkles = vis(27) > 0.3 || vis(28) > 0.3;
+      if (hasAnkles) return 'full';
+      if (hasKnees || hasHips) return 'medium';
+      return 'close'; // upper body / head + arms only
+    }
+
+    function framingScore(landmarks) {
       if (!landmarks || landmarks.length < 33) return 0;
       const L = landmarks;
       const vis = (i) => L[i]?.visibility || 0;
-      // Key points for framing
-      const points = [0, 11, 12, 15, 16, 23, 24].filter(i => vis(i) > 0.3);
-      if (points.length < 3) return 0;
+      const points = [0, 11, 12, 15, 16].filter(i => vis(i) > 0.25);
+      if (points.length < 2) return 0;
       let minX = 1, maxX = 0, minY = 1, maxY = 0;
       points.forEach(i => {
         minX = Math.min(minX, L[i].x);
@@ -135,10 +147,20 @@
       });
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
-      // Prefer person roughly centered and not cut off
-      const centerScore = 1 - Math.hypot(centerX - 0.5, centerY - 0.5) * 1.5;
-      const sizeScore = Math.min(1, (maxX - minX) * (maxY - minY) * 4);
-      return Math.max(0, Math.min(1, centerScore * 0.6 + sizeScore * 0.4));
+      const centerScore = Math.max(0, 1 - Math.hypot(centerX - 0.5, centerY - 0.45) * 1.8);
+      const fill = (maxX - minX) * (maxY - minY);
+      const sizeScore = Math.min(1, fill * 3);
+      return centerScore * 0.5 + sizeScore * 0.5;
+    }
+
+    function shotMatchScore(userType, refType) {
+      if (userType === refType) return 1;
+      if (userType === 'unknown' || refType === 'unknown') return 0.4;
+      // Adjacent types get partial credit
+      const order = { close: 0, medium: 1, full: 2 };
+      const diff = Math.abs((order[userType] || 1) - (order[refType] || 1));
+      if (diff === 1) return 0.5;
+      return 0.15; // full vs close = low
     }
 
     function bestMatchScore(userPoses, refPoses) {
@@ -202,8 +224,10 @@
           img.onerror = reject;
         });
         const result = poseLandmarker.detect(img);
-        referencePoses = (result.landmarks || []).map(extractAngles).filter(Boolean);
-        console.log('Loaded reference angle sets:', referencePoses.length);
+        const raw = result.landmarks || [];
+        referencePoses = raw.map(extractAngles).filter(Boolean);
+        referenceShotType = raw.length ? shotType(raw[0]) : 'unknown';
+        console.log('Reference loaded:', referencePoses.length, 'shot type:', referenceShotType);
       } catch (err) {
         console.error('Failed to load reference', err);
       }
@@ -260,11 +284,14 @@
           if (referencePoses.length > 0 && userPoses.length > 0) {
             const poseSim = bestMatchScore(userPoses, referencePoses);
             const humanScore = Math.min(1, numPeople / Math.max(referencePoses.length, 1));
-            const frameScore = framingScore(bestRaw[0] || [], img.naturalWidth, img.naturalHeight);
-            // 30% Human + 40% Pose + 30% Framing
-            const combined = humanScore * 0.30 + poseSim * 0.40 + frameScore * 0.30;
+            const userShot = shotType(bestRaw[0] || []);
+            const shotScore = shotMatchScore(userShot, referenceShotType);
+            const frameScore = framingScore(bestRaw[0] || []);
+            // Pose 40%, Shot type match 30%, Human 20%, Framing 10%
+            // Shot type is important: full body vs close-up should score lower
+            const combined = poseSim * 0.40 + shotScore * 0.30 + humanScore * 0.20 + frameScore * 0.10;
             score = Math.round(combined * 100);
-            detail = `${numPeople} people · pose ${(poseSim*100).toFixed(0)}% · framing ${(frameScore*100).toFixed(0)}%`;
+            detail = `${numPeople} people · pose ${(poseSim*100).toFixed(0)}% · shot ${userShot} (ref ${referenceShotType})`;
           } else if (userPoses.length === 0) {
             score = 0;
             detail = 'No clear person detected in photo';

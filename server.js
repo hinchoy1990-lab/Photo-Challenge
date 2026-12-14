@@ -35,9 +35,9 @@ let gameState = {
   ],
   // Reference image URLs set by admin only
   references: {
-    1: '/challenge1-reference.png',  // Pre-loaded Luffy image
-    2: null,
-    3: null
+    1: '/challenge1-reference.png',  // Pre-loaded James Bond image
+    2: '/challenge2-reference.png',  // Pre-loaded Charlie's Angels image
+    3: '/challenge3-reference.png'   // Pre-loaded Power Rangers image
   }
 };
 
