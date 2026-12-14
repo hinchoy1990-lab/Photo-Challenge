@@ -77,46 +77,50 @@
     let referencePoses = [];
     let currentReferences = {};
 
-    function normalizePose(landmarks) {
-      if (!landmarks || landmarks.length < 33) return null;
-      const lHip = landmarks[23], rHip = landmarks[24];
-      const lSh = landmarks[11], rSh = landmarks[12];
-      if (!lHip || !rHip || !lSh || !rSh) return null;
-
-      const hipCenter = {
-        x: (lHip.x + rHip.x) / 2,
-        y: (lHip.y + rHip.y) / 2,
-        z: ((lHip.z || 0) + (rHip.z || 0)) / 2
-      };
-      const shoulderCenter = {
-        x: (lSh.x + rSh.x) / 2,
-        y: (lSh.y + rSh.y) / 2
-      };
-      const scale = Math.hypot(shoulderCenter.x - hipCenter.x, shoulderCenter.y - hipCenter.y) || 0.15;
-
-      return landmarks.map(lm => ({
-        x: (lm.x - hipCenter.x) / scale,
-        y: (lm.y - hipCenter.y) / scale,
-        z: ((lm.z || 0) - hipCenter.z) / scale,
-        visibility: lm.visibility || 0
-      }));
+    function angleBetween(a, b, c) {
+      // Angle at point b between points a-b-c
+      const v1 = { x: a.x - b.x, y: a.y - b.y };
+      const v2 = { x: c.x - b.x, y: c.y - b.y };
+      const dot = v1.x * v2.x + v1.y * v2.y;
+      const mag = Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y);
+      if (mag === 0) return 0;
+      const cos = Math.max(-1, Math.min(1, dot / mag));
+      return Math.acos(cos) * (180 / Math.PI);
     }
 
-    function cosineSimilarity(a, b) {
-      if (!a || !b || a.length !== b.length) return 0;
-      let dot = 0, nA = 0, nB = 0, count = 0;
-      for (let i = 0; i < a.length; i++) {
-        if (a[i].visibility > 0.5 && b[i].visibility > 0.5) {
-          const ax = a[i].x, ay = a[i].y, az = a[i].z;
-          const bx = b[i].x, by = b[i].y, bz = b[i].z;
-          dot += ax * bx + ay * by + az * bz;
-          nA += ax * ax + ay * ay + az * az;
-          nB += bx * bx + by * by + bz * bz;
-          count++;
-        }
+    function extractAngles(landmarks) {
+      if (!landmarks || landmarks.length < 33) return null;
+      const L = landmarks;
+      const vis = (i) => L[i]?.visibility || 0;
+      // Require key joints to be reasonably visible
+      if (vis(11) < 0.5 || vis(12) < 0.5 || vis(23) < 0.5 || vis(24) < 0.5) return null;
+
+      const angles = [];
+      // Elbows
+      if (vis(13) > 0.45 && vis(15) > 0.45) angles.push(angleBetween(L[11], L[13], L[15]));
+      if (vis(14) > 0.45 && vis(16) > 0.45) angles.push(angleBetween(L[12], L[14], L[16]));
+      // Shoulders
+      if (vis(13) > 0.45) angles.push(angleBetween(L[23], L[11], L[13]));
+      if (vis(14) > 0.45) angles.push(angleBetween(L[24], L[12], L[14]));
+      // Knees
+      if (vis(25) > 0.45 && vis(27) > 0.45) angles.push(angleBetween(L[23], L[25], L[27]));
+      if (vis(26) > 0.45 && vis(28) > 0.45) angles.push(angleBetween(L[24], L[26], L[28]));
+      // Hips
+      if (vis(25) > 0.45) angles.push(angleBetween(L[11], L[23], L[25]));
+      if (vis(26) > 0.45) angles.push(angleBetween(L[12], L[24], L[26]));
+
+      return angles.length >= 4 ? angles : null;
+    }
+
+    function angleSimilarity(anglesA, anglesB) {
+      if (!anglesA || !anglesB || anglesA.length !== anglesB.length) return 0;
+      let totalDiff = 0;
+      for (let i = 0; i < anglesA.length; i++) {
+        totalDiff += Math.abs(anglesA[i] - anglesB[i]);
       }
-      if (count < 8 || nA === 0 || nB === 0) return 0;
-      return Math.max(0, dot / (Math.sqrt(nA) * Math.sqrt(nB)));
+      const avgDiff = totalDiff / anglesA.length;
+      // Convert average degree difference to 0-1 score (0° = 1.0, 60°+ = 0)
+      return Math.max(0, 1 - avgDiff / 60);
     }
 
     function bestMatchScore(userPoses, refPoses) {
@@ -127,10 +131,10 @@
         let best = 0, bestIdx = -1;
         for (let i = 0; i < userPoses.length; i++) {
           if (used.has(i)) continue;
-          const sim = cosineSimilarity(ref, userPoses[i]);
+          const sim = angleSimilarity(ref, userPoses[i]);
           if (sim > best) { best = sim; bestIdx = i; }
         }
-        if (bestIdx >= 0 && best > 0.3) {
+        if (bestIdx >= 0 && best > 0.45) {
           used.add(bestIdx);
           total += best;
           matched++;
@@ -138,7 +142,7 @@
       }
       if (matched === 0) return 0;
       const countFactor = Math.min(userPoses.length, refPoses.length) / Math.max(userPoses.length, refPoses.length, 1);
-      return (total / matched) * 0.85 + countFactor * 0.15; // pose is primary
+      return (total / matched) * 0.92 + countFactor * 0.08;
     }
 
     async function initPose() {
@@ -153,8 +157,8 @@
           },
           runningMode: "IMAGE",
           numPoses: 10,
-          minPoseDetectionConfidence: 0.35,
-          minPosePresenceConfidence: 0.35
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5
         });
         document.getElementById('scoreDisplay').textContent = 'Ready';
       } catch (e) {
@@ -181,8 +185,8 @@
           img.onerror = reject;
         });
         const result = poseLandmarker.detect(img);
-        referencePoses = (result.landmarks || []).map(normalizePose).filter(Boolean);
-        console.log('Loaded reference poses:', referencePoses.length);
+        referencePoses = (result.landmarks || []).map(extractAngles).filter(Boolean);
+        console.log('Loaded reference angle sets:', referencePoses.length);
       } catch (err) {
         console.error('Failed to load reference', err);
       }
@@ -214,40 +218,38 @@
 
       img.onload = async () => {
         if (!poseLandmarker) {
-          currentScore = 70;
-          document.getElementById('scoreDisplay').textContent = '70% (fallback)';
+          currentScore = 0;
+          document.getElementById('scoreDisplay').textContent = '0% (model not ready)';
+          document.getElementById('poseInfo').textContent = 'Pose model failed to load';
           document.getElementById('submitBtn').disabled = currentChallenge === 0;
           return;
         }
 
         try {
-          const result = poseLandmarker.detect(img);
-          const rawPoses = result.landmarks || [];
-          const userPoses = rawPoses.map(normalizePose).filter(Boolean);
+          // Multi-detection averaging for more stable scores
+          const detections = [];
+          for (let i = 0; i < 3; i++) {
+            const result = poseLandmarker.detect(img);
+            detections.push(result.landmarks || []);
+          }
+          // Use the detection that found the most people
+          const bestRaw = detections.reduce((a, b) => (a.length >= b.length ? a : b));
+          const userPoses = bestRaw.map(extractAngles).filter(Boolean);
           const numPeople = userPoses.length;
 
           let score = 0;
-          let detail = `${numPeople} people detected`;
+          let detail = '';
 
           if (referencePoses.length > 0 && userPoses.length > 0) {
             const sim = bestMatchScore(userPoses, referencePoses);
             score = Math.round(sim * 100);
-            detail += ` · pose match: ${(sim * 100).toFixed(0)}%`;
+            detail = `${numPeople} people detected · pose match: ${score}%`;
+          } else if (userPoses.length === 0) {
+            score = 0;
+            detail = 'No clear person detected in photo';
           } else {
-            let raisedArmCount = 0, totalVis = 0, valid = 0;
-            rawPoses.forEach(lms => {
-              const lw = lms[15], rw = lms[16], ls = lms[11], rs = lms[12];
-              if (lw && ls && lw.visibility > 0.5 && lw.y < ls.y) raisedArmCount++;
-              if (rw && rs && rw.visibility > 0.5 && rw.y < rs.y) raisedArmCount++;
-              lms.forEach(lm => {
-                if (lm.visibility > 0.5) { totalVis += lm.visibility; valid++; }
-              });
-            });
-            const avgVis = valid ? totalVis / valid : 0;
-            score = Math.round(Math.min(100,
-              Math.min(numPeople * 8, 40) + avgVis * 30 + Math.min(raisedArmCount * 5, 30)
-            ));
-            detail += ` · ${raisedArmCount} raised arms (no reference)`;
+            score = 0;
+            detail = `${numPeople} people detected, but no reference pose is set`;
           }
 
           currentScore = score;
@@ -256,8 +258,9 @@
           document.getElementById('submitBtn').disabled = currentChallenge === 0;
         } catch (err) {
           console.error(err);
-          currentScore = 65;
-          document.getElementById('scoreDisplay').textContent = '65% (error)';
+          currentScore = 0;
+          document.getElementById('scoreDisplay').textContent = '0% (error)';
+          document.getElementById('poseInfo').textContent = 'Could not analyze photo';
           document.getElementById('submitBtn').disabled = currentChallenge === 0;
         }
       };
@@ -303,7 +306,7 @@
       const fileInput = document.getElementById('photoInput');
       if (!fileInput.files[0]) return alert('Please take or select a photo first');
 
-      const score = currentScore || 70;
+      const score = currentScore || 0;
 
       const form = new FormData();
       form.append('photo', fileInput.files[0]);

@@ -97,6 +97,18 @@ app.post('/api/submit', upload.single('photo'), (req, res) => {
   res.json({ success: true, submission });
 });
 
+// API: Admin - full reset (clear all data)
+app.post('/api/admin/reset', (req, res) => {
+  submissions = [];
+  kickedTables = new Set();
+  gameState.currentChallenge = 0;
+  // Keep references so admin doesn't have to re-upload them
+  io.emit('challengeUpdate', { currentChallenge: 0 });
+  io.emit('rankingsUpdate', []);
+  io.emit('newSubmission', null);
+  res.json({ success: true, currentChallenge: 0 });
+});
+
 // API: Admin - advance challenge
 app.post('/api/admin/advance', (req, res) => {
   if (gameState.currentChallenge < 3) {

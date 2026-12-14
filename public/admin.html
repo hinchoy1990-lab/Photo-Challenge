@@ -6,19 +6,35 @@
   <title>Admin Control | Anime Pose Challenge</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 0 auto; padding: 16px; background: #0f172a; color: #e2e8f0; }
+    body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 0 auto; padding: 16px; background: #0f172a; color: #e2e8f0; }
     h1 { color: #f472b6; }
     .card { background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
     button { padding: 12px 20px; border-radius: 8px; border: none; background: #ec4899; color: white; font-weight: bold; cursor: pointer; margin-right: 8px; margin-top: 8px; }
     button.danger { background: #dc2626; }
     .status { font-size: 1.4rem; font-weight: bold; }
-    .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
-    .photo-card { background: #334155; border-radius: 8px; overflow: hidden; }
-    .photo-card img { width: 100%; height: 160px; object-fit: cover; }
+    .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+    .photo-card { background: #334155; border-radius: 8px; overflow: hidden; cursor: pointer; }
+    .photo-card img { width: 100%; height: 150px; object-fit: cover; }
     .photo-info { padding: 8px; font-size: 0.9rem; }
-    .ref-img { max-width: 200px; max-height: 200px; border-radius: 8px; margin-top: 8px; background: #0f172a; }
+    .ref-img { max-width: 180px; max-height: 180px; border-radius: 8px; margin-top: 8px; background: #0f172a; }
     .ref-row { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 12px; }
     .ref-box { background: #334155; padding: 12px; border-radius: 8px; }
+    .challenge-section { margin-bottom: 24px; }
+    .challenge-section h3 { margin-bottom: 8px; color: #f9a8d4; }
+    table.leaderboard { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+    table.leaderboard th, table.leaderboard td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #334155; }
+    table.leaderboard th { color: #94a3b8; }
+    .lightbox {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92);
+      z-index: 1000; justify-content: center; align-items: center; flex-direction: column;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 95vw; max-height: 85vh; object-fit: contain; border-radius: 8px; }
+    .lightbox .close-btn {
+      position: absolute; top: 16px; right: 20px; font-size: 2rem; background: none; border: none;
+      color: white; cursor: pointer; font-weight: bold;
+    }
+    .lightbox .caption { color: #e2e8f0; margin-top: 12px; text-align: center; }
   </style>
 </head>
 <body>
@@ -28,7 +44,12 @@
   <div class="card">
     <div class="status" id="currentStatus">Loading...</div>
     <button onclick="advance()">Advance to Next Challenge / Start</button>
-    <button class="danger" onclick="resetGame()">Reset Game</button>
+    <button class="danger" onclick="resetGame()">Reset Game (Clear All Data)</button>
+  </div>
+
+  <div class="card">
+    <h2>Leaderboard (live)</h2>
+    <div id="leaderboard">Loading...</div>
   </div>
 
   <div class="card">
@@ -39,7 +60,13 @@
 
   <div class="card">
     <h2>Live Submissions</h2>
-    <div id="photos" class="photos">Loading...</div>
+    <div id="photos">Loading...</div>
+  </div>
+
+  <div class="lightbox" id="lightbox">
+    <button class="close-btn" onclick="closeLightbox()">×</button>
+    <img id="lightboxImg" src="" alt="Full size">
+    <div class="caption" id="lightboxCaption"></div>
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
@@ -58,6 +85,32 @@
         status.textContent = `Current: Challenge ${data.currentChallenge}`;
       }
       renderReferences();
+      renderLeaderboard(data.rankings || []);
+    }
+
+    function renderLeaderboard(rankings) {
+      const div = document.getElementById('leaderboard');
+      if (!rankings.length) {
+        div.innerHTML = '<p style="color:#94a3b8;">No scores yet</p>';
+        return;
+      }
+      div.innerHTML = `
+        <table class="leaderboard">
+          <thead><tr><th>#</th><th>Table</th><th>Total</th><th>C1</th><th>C2</th><th>C3</th></tr></thead>
+          <tbody>
+            ${rankings.map(r => `
+              <tr>
+                <td>${r.rank}</td>
+                <td>Table ${r.tableNumber}</td>
+                <td><strong>${r.total}</strong></td>
+                <td>${r.challenges?.[1] ?? '-'}</td>
+                <td>${r.challenges?.[2] ?? '-'}</td>
+                <td>${r.challenges?.[3] ?? '-'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
     }
 
     function renderReferences() {
@@ -98,21 +151,55 @@
       const submissions = await res.json();
       const div = document.getElementById('photos');
       if (submissions.length === 0) {
-        div.innerHTML = 'No submissions yet';
+        div.innerHTML = '<p style="color:#94a3b8;">No submissions yet</p>';
         return;
       }
-      div.innerHTML = submissions.map(s => `
-        <div class="photo-card">
-          <img src="${s.photoUrl}" alt="Table ${s.tableNumber}">
-          <div class="photo-info">
-            <strong>Table ${s.tableNumber}</strong> — Challenge ${s.challenge}<br>
-            Score: ${s.score}%<br>
-            <small>${new Date(s.timestamp).toLocaleTimeString()}</small><br>
-            <button class="danger" onclick="kickTable(${s.tableNumber})">Kick Table</button>
-          </div>
-        </div>
-      `).join('');
+
+      // Group by challenge
+      const byChallenge = { 1: [], 2: [], 3: [] };
+      submissions.forEach(s => {
+        if (byChallenge[s.challenge]) byChallenge[s.challenge].push(s);
+      });
+
+      let html = '';
+      [1, 2, 3].forEach(ch => {
+        const list = byChallenge[ch].sort((a, b) => b.score - a.score);
+        html += `<div class="challenge-section">
+          <h3>Challenge ${ch} (${list.length} photos)</h3>
+          <div class="photos">`;
+        if (list.length === 0) {
+          html += '<p style="color:#94a3b8;">No photos yet</p>';
+        } else {
+          html += list.map(s => `
+            <div class="photo-card" onclick="openLightbox('${s.photoUrl}', 'Table ${s.tableNumber} — ${s.score}%')">
+              <img src="${s.photoUrl}" alt="Table ${s.tableNumber}">
+              <div class="photo-info">
+                <strong>Table ${s.tableNumber}</strong><br>
+                Score: ${s.score}%<br>
+                <small>${new Date(s.timestamp).toLocaleTimeString()}</small><br>
+                <button class="danger" onclick="event.stopPropagation(); kickTable(${s.tableNumber})">Kick</button>
+              </div>
+            </div>
+          `).join('');
+        }
+        html += '</div></div>';
+      });
+      div.innerHTML = html;
     }
+
+    function openLightbox(url, caption) {
+      document.getElementById('lightboxImg').src = url;
+      document.getElementById('lightboxCaption').textContent = caption;
+      document.getElementById('lightbox').classList.add('open');
+    }
+
+    function closeLightbox() {
+      document.getElementById('lightbox').classList.remove('open');
+    }
+
+    document.getElementById('lightbox').addEventListener('click', (e) => {
+      if (e.target.id === 'lightbox') closeLightbox();
+    });
 
     async function advance() {
       await fetch('/api/admin/advance', { method: 'POST' });
@@ -120,11 +207,11 @@
     }
 
     async function resetGame() {
-      if (!confirm('Reset the entire game?')) return;
-      for (let i = 0; i < 4; i++) {
-        await fetch('/api/admin/advance', { method: 'POST' });
-      }
+      if (!confirm('Reset the entire game and clear ALL submissions, scores, and photos?')) return;
+      await fetch('/api/admin/reset', { method: 'POST' });
       loadState();
+      loadSubmissions();
+      alert('All data cleared. Game is ready for a fresh start.');
     }
 
     async function kickTable(table) {
@@ -137,13 +224,13 @@
       loadSubmissions();
     }
 
-    socket.on('newSubmission', () => loadSubmissions());
+    socket.on('newSubmission', () => { loadSubmissions(); loadState(); });
     socket.on('challengeUpdate', () => loadState());
     socket.on('referenceUpdate', () => loadState());
 
     loadState();
     loadSubmissions();
-    setInterval(loadSubmissions, 5000);
+    setInterval(() => { loadSubmissions(); loadState(); }, 4000);
   </script>
 </body>
 </html>
