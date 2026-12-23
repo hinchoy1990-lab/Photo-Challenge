@@ -209,19 +209,32 @@
 
     async function loadReferenceForChallenge(challenge) {
       referencePoses = [];
-      const url = currentReferences[challenge];
+      // Hardcoded fallback paths in case server state is missing the file
+      const fallbacks = {
+        1: '/challenge1-reference.png',
+        2: '/challenge2-reference.png',
+        3: '/challenge3-reference.png'
+      };
+      const url = currentReferences[challenge] || fallbacks[challenge];
       const container = document.getElementById('refContainer');
       const img = document.getElementById('refPreview');
-      if (!url || !poseLandmarker) {
+      if (!url) {
         container.style.display = 'none';
         return;
       }
-      // Add cache-bust so mobile always gets latest
+      // Show image immediately (don't wait for MediaPipe)
       const fullUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
       img.src = fullUrl;
       container.style.display = 'block';
+
+      // Only run pose detection if model is ready
+      if (!poseLandmarker) {
+        console.log('Model not ready yet, image shown without scoring');
+        return;
+      }
       try {
         await new Promise((resolve, reject) => {
+          if (img.complete && img.naturalWidth > 0) return resolve();
           img.onload = resolve;
           img.onerror = () => reject(new Error('Image failed to load: ' + fullUrl));
           setTimeout(() => reject(new Error('Image load timeout')), 8000);
@@ -233,7 +246,7 @@
         console.log('Reference loaded:', referencePoses.length, 'shot type:', referenceShotType);
       } catch (err) {
         console.error('Failed to load reference', err);
-        container.innerHTML = '<div style="color:#f87171; padding:12px;">參考圖載入失敗，請刷新頁面再試</div>';
+        // Keep the container visible so user at least sees the error or broken image icon
       }
     }
 
