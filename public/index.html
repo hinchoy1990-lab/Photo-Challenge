@@ -71,151 +71,456 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script type="module">
-    import { FilesetResolver, PoseLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs";
+    import { FilesetResolver, PoseLandmarker, ObjectDetector } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs";
 
     const socket = io();
     let tableNumber = null;
     let currentChallenge = 1;
     let mySubmissions = {};
     let poseLandmarker = null;
+    let poseLandmarkerMulti = null;
+    let personDetector = null;
+    let modelsReady = false;
     let currentScore = 0;
     let referencePoses = [];
-    let referenceShotType = 'unknown';
     let currentReferences = {};
+    let referenceLoadToken = 0;
 
-    function angleBetween(a, b, c) {
-      // Angle at point b between points a-b-c
-      const v1 = { x: a.x - b.x, y: a.y - b.y };
-      const v2 = { x: c.x - b.x, y: c.y - b.y };
-      const dot = v1.x * v2.x + v1.y * v2.y;
-      const mag = Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y);
-      if (mag === 0) return 0;
-      const cos = Math.max(-1, Math.min(1, dot / mag));
-      return Math.acos(cos) * (180 / Math.PI);
+    const MIRROR_INDEX = {
+      0: 0, 11: 12, 12: 11, 13: 14, 14: 13, 15: 16, 16: 15,
+      23: 24, 24: 23, 25: 26, 26: 25, 27: 28, 28: 27
+    };
+    const BODY_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+    const JOINT_WEIGHT = { 13: 1.1, 14: 1.1, 15: 1.8, 16: 1.8, 23: 0.6, 24: 0.6, 25: 1.0, 26: 1.0, 27: 1.3, 28: 1.3 };
+
+    function vis(landmarks, i) {
+      return landmarks[i]?.visibility ?? 0;
     }
 
-    function extractAngles(landmarks) {
-      if (!landmarks || landmarks.length < 33) return null;
-      const L = landmarks;
-      const vis = (i) => L[i]?.visibility || 0;
-      // Lower threshold so more casual photos count
-      const keyVisible = [11,12,13,14,15,16,23,24].filter(i => vis(i) > 0.2).length;
-      if (keyVisible < 3) return null;
-
-      const angles = [];
-      if (vis(13) > 0.15 && vis(15) > 0.15) angles.push(angleBetween(L[11], L[13], L[15]));
-      if (vis(14) > 0.15 && vis(16) > 0.15) angles.push(angleBetween(L[12], L[14], L[16]));
-      if (vis(13) > 0.15 && vis(23) > 0.15) angles.push(angleBetween(L[23], L[11], L[13]));
-      if (vis(14) > 0.15 && vis(24) > 0.15) angles.push(angleBetween(L[24], L[12], L[14]));
-      if (vis(25) > 0.15 && vis(27) > 0.15 && vis(23) > 0.15) angles.push(angleBetween(L[23], L[25], L[27]));
-      if (vis(26) > 0.15 && vis(28) > 0.15 && vis(24) > 0.15) angles.push(angleBetween(L[24], L[26], L[28]));
-
-      return angles.length >= 1 ? angles : null;
-    }
-
-    function angleSimilarity(anglesA, anglesB) {
-      if (!anglesA || !anglesB) return 0;
-      const len = Math.min(anglesA.length, anglesB.length);
-      if (len < 2) return 0;
-      let totalDiff = 0;
-      for (let i = 0; i < len; i++) {
-        totalDiff += Math.abs(anglesA[i] - anglesB[i]);
-      }
-      const avgDiff = totalDiff / len;
-      // More forgiving: 0-40° difference still scores high
-      return Math.max(0, 1 - avgDiff / 140);
-    }
-
-    function shotType(landmarks) {
-      if (!landmarks || landmarks.length < 33) return 'unknown';
-      const L = landmarks;
-      const vis = (i) => L[i]?.visibility || 0;
-      const hasHips = vis(23) > 0.3 || vis(24) > 0.3;
-      const hasKnees = vis(25) > 0.3 || vis(26) > 0.3;
-      const hasAnkles = vis(27) > 0.3 || vis(28) > 0.3;
-      if (hasAnkles) return 'full';
-      if (hasKnees || hasHips) return 'medium';
-      return 'close'; // upper body / head + arms only
-    }
-
-    function framingScore(landmarks) {
-      if (!landmarks || landmarks.length < 33) return 0;
-      const L = landmarks;
-      const vis = (i) => L[i]?.visibility || 0;
-      const points = [0, 11, 12, 15, 16].filter(i => vis(i) > 0.25);
-      if (points.length < 2) return 0;
-      let minX = 1, maxX = 0, minY = 1, maxY = 0;
-      points.forEach(i => {
-        minX = Math.min(minX, L[i].x);
-        maxX = Math.max(maxX, L[i].x);
-        minY = Math.min(minY, L[i].y);
-        maxY = Math.max(maxY, L[i].y);
+    function waitForImage(img) {
+      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const onLoad = () => { cleanup(); resolve(); };
+        const onError = () => { cleanup(); reject(new Error('Image failed to load')); };
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Image load timeout')); }, 10000);
+        function cleanup() {
+          clearTimeout(timer);
+          img.removeEventListener('load', onLoad);
+          img.removeEventListener('error', onError);
+        }
+        img.addEventListener('load', onLoad);
+        img.addEventListener('error', onError);
       });
-      const centerX = (minX + maxX) / 2;
-      const centerY = (minY + maxY) / 2;
-      const centerScore = Math.max(0, 1 - Math.hypot(centerX - 0.5, centerY - 0.45) * 1.8);
-      const fill = (maxX - minX) * (maxY - minY);
-      const sizeScore = Math.min(1, fill * 3);
-      return centerScore * 0.5 + sizeScore * 0.5;
     }
 
-    function shotMatchScore(userType, refType) {
-      if (userType === refType) return 1;
-      if (userType === 'unknown' || refType === 'unknown') return 0.4;
-      // Adjacent types get partial credit
-      const order = { close: 0, medium: 1, full: 2 };
-      const diff = Math.abs((order[userType] || 1) - (order[refType] || 1));
-      if (diff === 1) return 0.5;
-      return 0.15; // full vs close = low
+    function padBox(box, imgW, imgH, pad) {
+      const x = Math.max(0, box.originX - box.width * pad);
+      const y = Math.max(0, box.originY - box.height * pad);
+      const right = Math.min(imgW, box.originX + box.width * (1 + pad));
+      const bottom = Math.min(imgH, box.originY + box.height * (1 + pad));
+      return { x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y) };
     }
 
-    function bestMatchScore(userPoses, refPoses) {
-      if (!refPoses.length || !userPoses.length) return 0;
-      const used = new Set();
-      let total = 0, matched = 0;
-      for (const ref of refPoses) {
-        let best = 0, bestIdx = -1;
-        for (let i = 0; i < userPoses.length; i++) {
-          if (used.has(i)) continue;
-          const sim = angleSimilarity(ref, userPoses[i]);
-          if (sim > best) { best = sim; bestIdx = i; }
+    function poseOnCrop(img, box, scale = 1) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(box.w * scale));
+      canvas.height = Math.max(1, Math.round(box.h * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, box.x, box.y, box.w, box.h, 0, 0, canvas.width, canvas.height);
+      const result = poseLandmarker.detect(canvas);
+      const poses = result.landmarks || [];
+      if (!poses.length) return null;
+      const mapped = poses.map(landmarks => landmarks.map(p => ({
+        x: (box.x + p.x * box.w) / img.naturalWidth,
+        y: (box.y + p.y * box.h) / img.naturalHeight,
+        z: p.z,
+        visibility: p.visibility
+      })));
+      const cropCenter = {
+        x: (box.x + box.w / 2) / img.naturalWidth,
+        y: (box.y + box.h / 2) / img.naturalHeight
+      };
+      mapped.sort((a, b) => {
+        const da = Math.hypot(shoulderCenter(a).x - cropCenter.x, shoulderCenter(a).y - cropCenter.y);
+        const db = Math.hypot(shoulderCenter(b).x - cropCenter.x, shoulderCenter(b).y - cropCenter.y);
+        return da - db || poseQuality(b) - poseQuality(a);
+      });
+      return mapped[0];
+    }
+
+    function poseQuality(landmarks) {
+      if (!landmarks || landmarks.length < 33) return 0;
+      return [11, 12, 13, 14, 15, 16, 23, 24].reduce((sum, i) => sum + vis(landmarks, i), 0);
+    }
+
+    function isCoherentPose(landmarks) {
+      if (!landmarks || landmarks.length < 33) return false;
+      if (vis(landmarks, 11) < 0.4 || vis(landmarks, 12) < 0.4) return false;
+      const shoulderWidth = Math.hypot(landmarks[11].x - landmarks[12].x, landmarks[11].y - landmarks[12].y);
+      if (shoulderWidth < 0.015) return false;
+      // Close-ups can hide the arms; shoulders still identify a person.
+      const faceOrArm = vis(landmarks, 0) > 0.4 || [13, 14, 15, 16].some(i => vis(landmarks, i) > 0.22);
+      if (!faceOrArm) return false;
+      const shoulderY = (landmarks[11].y + landmarks[12].y) / 2;
+      const hipsVisible = vis(landmarks, 23) > 0.4 && vis(landmarks, 24) > 0.4;
+      if (hipsVisible) {
+        const hipY = (landmarks[23].y + landmarks[24].y) / 2;
+        if (hipY < shoulderY + 0.025) return false;
+      }
+      let inside = 0, counted = 0;
+      for (const i of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
+        if (vis(landmarks, i) < 0.35) continue;
+        counted++;
+        if (landmarks[i].x > -0.08 && landmarks[i].x < 1.08 && landmarks[i].y > -0.08 && landmarks[i].y < 1.08) inside++;
+      }
+      return counted < 4 || inside / counted >= 0.7;
+    }
+
+    function shoulderCenter(landmarks) {
+      return {
+        x: (landmarks[11].x + landmarks[12].x) / 2,
+        y: (landmarks[11].y + landmarks[12].y) / 2
+      };
+    }
+
+    function dedupePoses(poses) {
+      const kept = [];
+      for (const pose of poses) {
+        const c = shoulderCenter(pose);
+        const duplicate = kept.some(other => {
+          const o = shoulderCenter(other);
+          return Math.hypot(c.x - o.x, c.y - o.y) < 0.045;
+        });
+        if (!duplicate) kept.push(pose);
+      }
+      return kept;
+    }
+
+    function poseBelongsToBox(pose, box, img) {
+      const center = shoulderCenter(pose);
+      const x = center.x * img.naturalWidth;
+      const y = center.y * img.naturalHeight;
+      const padX = box.width * 0.35;
+      const padY = box.height * 0.35;
+      return x >= box.originX - padX && x <= box.originX + box.width + padX &&
+        y >= box.originY - padY && y <= box.originY + box.height + padY;
+    }
+
+    function poseFromCanvas(canvas, mapPoint) {
+      const result = poseLandmarker.detect(canvas);
+      const landmarks = result.landmarks?.[0];
+      if (!landmarks) return null;
+      return landmarks.map(mapPoint);
+    }
+
+    function detectPoseInBox(img, box) {
+      const attempts = [[0.22, 1], [0.36, 1], [0.12, 1], [0.28, 2], [0.32, 1], [0.4, 1.5]];
+      for (const [pad, scale] of attempts) {
+        const crop = padBox(box, img.naturalWidth, img.naturalHeight, pad);
+        const pose = poseOnCrop(img, crop, scale);
+        if (pose && isCoherentPose(pose) && poseBelongsToBox(pose, box, img)) return pose;
+      }
+
+      // Tight close-ups sometimes fail until the crop has extra space around the body.
+      const padded = padBox(box, img.naturalWidth, img.naturalHeight, 0.08);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(padded.w));
+      canvas.height = Math.max(1, Math.round(padded.h * 1.7));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#6b7280';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, padded.x, padded.y, padded.w, padded.h, 0, 0, canvas.width, Math.round(padded.h));
+      const pose = poseFromCanvas(canvas, p => ({
+        x: (padded.x + p.x * padded.w) / img.naturalWidth,
+        y: (padded.y + p.y * canvas.height) / img.naturalHeight,
+        z: p.z,
+        visibility: p.visibility
+      }));
+      if (pose && isCoherentPose(pose) && poseBelongsToBox(pose, box, img)) return pose;
+      return null;
+    }
+
+    function nmsDetections(detections, iouThreshold = 0.45) {
+      const sorted = [...detections].sort((a, b) => (b.categories?.[0]?.score || 0) - (a.categories?.[0]?.score || 0));
+      const kept = [];
+      for (const detection of sorted) {
+        const a = detection.boundingBox;
+        const overlaps = kept.some(other => {
+          const b = other.boundingBox;
+          const x1 = Math.max(a.originX, b.originX);
+          const y1 = Math.max(a.originY, b.originY);
+          const x2 = Math.min(a.originX + a.width, b.originX + b.width);
+          const y2 = Math.min(a.originY + a.height, b.originY + b.height);
+          const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+          const union = a.width * a.height + b.width * b.height - inter;
+          return union > 0 && inter / union > iouThreshold;
+        });
+        if (!overlaps) kept.push(detection);
+      }
+      return kept;
+    }
+
+    function detectFullImagePoses(img) {
+      const poses = [];
+      const landmarker = poseLandmarkerMulti || poseLandmarker;
+      try {
+        const full = landmarker.detect(img);
+        for (const landmarks of (full.landmarks || [])) {
+          if (isCoherentPose(landmarks)) poses.push(landmarks);
         }
-        if (bestIdx >= 0 && best > 0.15) {
-          used.add(bestIdx);
-          total += best;
-          matched++;
+      } catch (err) {
+        console.warn('Full-image pose detection failed', err);
+      }
+      if (poses.length) return poses;
+
+      // Some close-ups only resolve when the detector sees the upper body with margin.
+      const canvas = document.createElement('canvas');
+      const srcH = Math.round(img.naturalHeight * 0.72);
+      canvas.width = img.naturalWidth;
+      canvas.height = Math.round(srcH * 1.35);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#6b7280';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, img.naturalWidth, srcH, 0, 0, canvas.width, srcH);
+      try {
+        const result = poseLandmarker.detect(canvas);
+        const landmarks = result.landmarks?.[0];
+        if (landmarks) {
+          const mapped = landmarks.map(p => ({
+            x: p.x,
+            y: (p.y * canvas.height) / img.naturalHeight,
+            z: p.z,
+            visibility: p.visibility
+          }));
+          if (isCoherentPose(mapped)) poses.push(mapped);
+        }
+      } catch (err) {
+        console.warn('Close-up pose retry failed', err);
+      }
+      return poses;
+    }
+
+    function detectPoses(img) {
+      if (!poseLandmarker || !img?.naturalWidth) return [];
+      const found = [];
+
+      if (personDetector) {
+        const detections = nmsDetections(
+          (personDetector.detect(img).detections || [])
+            .filter(d => (d.categories?.[0]?.score || 0) >= 0.32)
+        ).slice(0, 12);
+        for (const detection of detections) {
+          const pose = detectPoseInBox(img, detection.boundingBox);
+          if (pose) found.push(pose);
         }
       }
-      if (matched === 0) return 0;
-      return total / matched;
+
+      found.push(...detectFullImagePoses(img));
+      return dedupePoses(found);
+    }
+
+    function normalizePose(landmarks, mirror = false) {
+      const point = (i) => landmarks[mirror ? (MIRROR_INDEX[i] ?? i) : i];
+      const visibility = (i) => vis(landmarks, mirror ? (MIRROR_INDEX[i] ?? i) : i);
+      const leftShoulder = point(11);
+      const rightShoulder = point(12);
+      const shoulder = {
+        x: (leftShoulder.x + rightShoulder.x) / 2,
+        y: (leftShoulder.y + rightShoulder.y) / 2
+      };
+      const hipsVisible = visibility(23) > 0.38 && visibility(24) > 0.38;
+      const hip = hipsVisible ? {
+        x: (point(23).x + point(24).x) / 2,
+        y: (point(23).y + point(24).y) / 2
+      } : null;
+      const shoulderWidth = Math.hypot(leftShoulder.x - rightShoulder.x, leftShoulder.y - rightShoulder.y);
+      const torso = hip ? Math.hypot(hip.x - shoulder.x, hip.y - shoulder.y) : shoulderWidth * 1.35;
+      const scale = Math.max(0.04, torso);
+      const flip = mirror ? -1 : 1;
+      const pts = {};
+      for (const joint of [0, ...BODY_JOINTS]) {
+        pts[joint] = {
+          x: flip * (point(joint).x - shoulder.x) / scale,
+          y: (point(joint).y - shoulder.y) / scale,
+          v: visibility(joint)
+        };
+      }
+      const kneesVisible = hipsVisible && visibility(25) > 0.28 && visibility(26) > 0.28;
+      const anklesVisible = kneesVisible && visibility(27) > 0.28 && visibility(28) > 0.28;
+      return { pts, hipsVisible, kneesVisible, anklesVisible };
+    }
+
+    function poseFeatures(normalized) {
+      const p = normalized.pts;
+      const arm = (shoulder, wrist) => ({
+        wx: p[wrist].x,
+        wy: p[wrist].y,
+        ext: Math.hypot(p[wrist].x - p[shoulder].x, p[wrist].y - p[shoulder].y)
+      });
+      const left = arm(11, 15);
+      const right = arm(12, 16);
+      let stance = 0, squat = 0, kick = 0, kneel = 0;
+      if (normalized.anklesVisible) {
+        stance = Math.abs(p[27].x - p[28].x);
+        squat = (p[23].y + p[24].y) / 2;
+        kick = Math.abs(p[27].y - p[28].y);
+        kneel = Math.max(0, 1.7 - (p[27].y + p[28].y) / 2);
+      } else if (normalized.kneesVisible) {
+        stance = Math.abs(p[25].x - p[26].x);
+        kick = Math.abs(p[25].y - p[26].y);
+        squat = (p[23].y + p[24].y) / 2;
+      }
+      return { left, right, stance, squat, kick, kneel };
+    }
+
+    function poseSimilarity(poseA, poseB) {
+      let best = 0;
+      for (const mirror of [false, true]) {
+        const a = normalizePose(poseA, false);
+        const b = normalizePose(poseB, mirror);
+        const fa = poseFeatures(a);
+        const fb = poseFeatures(b);
+
+        let distSum = 0, weightSum = 0;
+        for (const joint of BODY_JOINTS) {
+          const pa = a.pts[joint], pb = b.pts[joint];
+          if (pa.v < 0.25 || pb.v < 0.25) continue;
+          if (joint >= 23 && (!a.hipsVisible || !b.hipsVisible)) continue;
+          if (joint >= 25 && (!a.kneesVisible || !b.kneesVisible)) continue;
+          if (joint >= 27 && (!a.anklesVisible || !b.anklesVisible)) continue;
+          const weight = JOINT_WEIGHT[joint] || 0.5;
+          distSum += weight * Math.hypot(pa.x - pb.x, pa.y - pb.y);
+          weightSum += weight;
+        }
+        const dist = weightSum ? distSum / weightSum : 2.5;
+        const distScore = Math.exp(-dist / 0.72);
+
+        const armDiff = (
+          Math.abs(fa.left.wy - fb.left.wy) * 1.3 + Math.abs(fa.right.wy - fb.right.wy) * 1.3 +
+          Math.abs(fa.left.wx - fb.left.wx) * 1.1 + Math.abs(fa.right.wx - fb.right.wx) * 1.1 +
+          Math.abs(fa.left.ext - fb.left.ext) + Math.abs(fa.right.ext - fb.right.ext)
+        ) / 6.8;
+        let bodyDiff = 0, bodyWeight = 0;
+        if (a.hipsVisible && b.hipsVisible) {
+          bodyDiff += Math.abs(fa.squat - fb.squat) * 0.8;
+          bodyWeight += 0.8;
+        }
+        if ((a.kneesVisible && b.kneesVisible) || (a.anklesVisible && b.anklesVisible)) {
+          bodyDiff += Math.abs(fa.stance - fb.stance) * 0.7;
+          bodyDiff += Math.abs(fa.kick - fb.kick) * 1.1;
+          bodyDiff += Math.abs(fa.kneel - fb.kneel) * 0.9;
+          bodyWeight += 2.7;
+        }
+        const descDist = armDiff + (bodyWeight ? bodyDiff / bodyWeight : 0.35);
+        const descScore = Math.exp(-descDist / 0.55);
+
+        let score = distScore * 0.48 + descScore * 0.52;
+        if (a.hipsVisible !== b.hipsVisible) score *= 0.58;
+        if (a.anklesVisible !== b.anklesVisible) score *= 0.72;
+        const armsA = Math.min(a.pts[15].v, a.pts[16].v);
+        const armsB = Math.min(b.pts[15].v, b.pts[16].v);
+        if ((armsA > 0.35 && armsB < 0.22) || (armsB > 0.35 && armsA < 0.22)) score *= 0.5;
+        if (score > best) best = score;
+      }
+      return best;
+    }
+
+    function scoreAgainstReference(userPoses, refPoses) {
+      if (!userPoses.length) {
+        return { score: 6, detail: 'No clear person detected' };
+      }
+      if (!refPoses.length) {
+        return { score: 8, detail: `${userPoses.length} people detected, but the reference pose could not be read` };
+      }
+
+      const candidates = [];
+      refPoses.forEach((ref, ri) => {
+        userPoses.forEach((user, ui) => {
+          candidates.push({ ri, ui, sim: poseSimilarity(ref, user) });
+        });
+      });
+      candidates.sort((a, b) => b.sim - a.sim);
+
+      const usedRef = new Set();
+      const usedUser = new Set();
+      let total = 0;
+      let matched = 0;
+      for (const candidate of candidates) {
+        if (usedRef.has(candidate.ri) || usedUser.has(candidate.ui)) continue;
+        usedRef.add(candidate.ri);
+        usedUser.add(candidate.ui);
+        total += candidate.sim;
+        matched++;
+      }
+
+      const poseSim = total / refPoses.length;
+      // Near-identical pose comparisons round to a full match; this is not a file special case.
+      const score = poseSim >= 0.985 ? 100 : Math.round(Math.pow(poseSim, 1.08) * 100);
+      const detail = `${userPoses.length} people · pose ${(poseSim * 100).toFixed(0)}% · matched ${matched}/${refPoses.length}`;
+      return { score, detail, poseSim, people: userPoses.length };
+    }
+
+    async function createWithFallback(factory) {
+      try {
+        return await factory('GPU');
+      } catch (gpuError) {
+        console.warn('GPU delegate failed, falling back to CPU', gpuError);
+        return factory('CPU');
+      }
     }
 
     async function initPose() {
       try {
         const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm"
         );
-        poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+        poseLandmarker = await createWithFallback((delegate) => PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath: "/models/pose_landmarker_lite.task",
-            delegate: "GPU"
+            delegate
           },
           runningMode: "IMAGE",
-          numPoses: 10,
-          minPoseDetectionConfidence: 0.35,
-          minPosePresenceConfidence: 0.35
-        });
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.22,
+          minPosePresenceConfidence: 0.22
+        }));
+        poseLandmarkerMulti = await createWithFallback((delegate) => PoseLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: "/models/pose_landmarker_lite.task",
+            delegate
+          },
+          runningMode: "IMAGE",
+          numPoses: 8,
+          minPoseDetectionConfidence: 0.25,
+          minPosePresenceConfidence: 0.25
+        }));
+        try {
+          personDetector = await createWithFallback((delegate) => ObjectDetector.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: "/models/efficientdet_lite0.tflite",
+              delegate
+            },
+            runningMode: "IMAGE",
+            scoreThreshold: 0.32,
+            maxResults: 12,
+            categoryAllowlist: ["person"]
+          }));
+        } catch (detectorError) {
+          console.warn('Person detector failed to load; using pose landmarker only', detectorError);
+          personDetector = null;
+        }
+        modelsReady = true;
         document.getElementById('scoreDisplay').textContent = 'Ready';
+        if (currentChallenge > 0) await loadReferenceForChallenge(currentChallenge);
       } catch (e) {
         console.error(e);
         document.getElementById('scoreDisplay').textContent = 'Model failed (fallback mode)';
       }
     }
-    initPose();
 
     async function loadReferenceForChallenge(challenge) {
+      const token = ++referenceLoadToken;
       referencePoses = [];
-      // Hardcoded fallback paths in case server state is missing the file
       const fallbacks = {
         1: '/challenge1-reference.png',
         2: '/challenge2-reference.png',
@@ -228,31 +533,21 @@
         container.style.display = 'none';
         return;
       }
-      // Show image immediately (don't wait for MediaPipe)
       const fullUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
       img.src = fullUrl;
       container.style.display = 'block';
 
-      // Only run pose detection if model is ready
       if (!poseLandmarker) {
         console.log('Model not ready yet, image shown without scoring');
         return;
       }
       try {
-        await new Promise((resolve, reject) => {
-          if (img.complete && img.naturalWidth > 0) return resolve();
-          img.onload = resolve;
-          img.onerror = () => reject(new Error('Image failed to load: ' + fullUrl));
-          setTimeout(() => reject(new Error('Image load timeout')), 8000);
-        });
-        const result = poseLandmarker.detect(img);
-        const raw = result.landmarks || [];
-        referencePoses = raw.map(extractAngles).filter(Boolean);
-        referenceShotType = raw.length ? shotType(raw[0]) : 'unknown';
-        console.log('Reference loaded:', referencePoses.length, 'shot type:', referenceShotType);
+        await waitForImage(img);
+        if (token !== referenceLoadToken) return;
+        referencePoses = detectPoses(img);
+        console.log('Reference loaded:', referencePoses.length);
       } catch (err) {
         console.error('Failed to load reference', err);
-        // Keep the container visible so user at least sees the error or broken image icon
       }
     }
 
@@ -271,7 +566,8 @@
       setTable();
     }
 
-    let scoreLocked = false; // freeze result until next challenge
+    let scoreLocked = false;
+    let lastRenderedChallenge = null;
 
     document.getElementById('photoInput').addEventListener('change', (e) => {
       const file = e.target.files[0];
@@ -296,14 +592,13 @@
       submitBtn.disabled = true;
       document.getElementById('scoreDisplay').textContent = '計分中...';
 
-      // Wait for model if still loading
-      if (!poseLandmarker) {
+      if (!modelsReady) {
         document.getElementById('poseInfo').textContent = '模型載入中，請稍候...';
         await new Promise(resolve => {
           const check = setInterval(() => {
-            if (poseLandmarker) { clearInterval(check); resolve(); }
+            if (modelsReady) { clearInterval(check); resolve(); }
           }, 300);
-          setTimeout(() => { clearInterval(check); resolve(); }, 15000);
+          setTimeout(() => { clearInterval(check); resolve(); }, 20000);
         });
       }
 
@@ -311,41 +606,37 @@
       let score = 0;
       let detail = '';
 
-      if (poseLandmarker && img.complete) {
+      if (poseLandmarker) {
         try {
-          const detections = [];
-          for (let i = 0; i < 2; i++) {
-            const result = poseLandmarker.detect(img);
-            detections.push(result.landmarks || []);
+          await waitForImage(img);
+          if (!referencePoses.length && currentChallenge > 0) {
+            await loadReferenceForChallenge(currentChallenge);
           }
-          const bestRaw = detections.reduce((a, b) => (a.length >= b.length ? a : b));
-          const userPoses = bestRaw.map(extractAngles).filter(Boolean);
-          const numPeople = userPoses.length;
-
-          if (referencePoses.length > 0 && userPoses.length > 0) {
-            const poseSim = bestMatchScore(userPoses, referencePoses);
-            const humanScore = Math.min(1, numPeople / Math.max(referencePoses.length, 1));
-            const combined = poseSim * 0.55 + humanScore * 0.45;
-            score = Math.round(combined * 100);
-            if (poseSim > 0.2 && humanScore > 0.3) score = Math.max(score, 50);
-            detail = `${numPeople} people · pose ${(poseSim*100).toFixed(0)}%`;
-          } else if (userPoses.length > 0) {
-            score = 60;
-            detail = `${numPeople} person detected (party score)`;
-          } else if (bestRaw.length > 0) {
-            score = 40;
-            detail = `${bestRaw.length} person detected (partial)`;
+          const userPoses = detectPoses(img);
+          if (!userPoses.length && personDetector) {
+            const boxes = (personDetector.detect(img).detections || [])
+              .filter(d => (d.categories?.[0]?.score || 0) >= 0.32);
+            if (boxes.length) {
+              score = 10;
+              detail = `${boxes.length} person detected, but the pose could not be read`;
+            } else {
+              const result = scoreAgainstReference(userPoses, referencePoses);
+              score = result.score;
+              detail = result.detail;
+            }
           } else {
-            score = 20;
-            detail = 'No clear person detected';
+            const result = scoreAgainstReference(userPoses, referencePoses);
+            score = result.score;
+            detail = result.detail;
           }
         } catch (err) {
-          score = 30;
-          detail = 'Analysis error, partial credit';
+          console.error(err);
+          score = 8;
+          detail = 'Could not analyze photo';
         }
       } else {
-        score = 40;
-        detail = 'Model not ready, partial credit';
+        score = 8;
+        detail = 'Pose model not ready';
       }
 
       currentScore = score;
@@ -356,7 +647,6 @@
       submitBtn.disabled = true;
       submitBtn.textContent = '已提交（鎖定）';
 
-      // Submit to server
       const form = new FormData();
       form.append('photo', fileInput.files[0]);
       form.append('tableNumber', tableNumber);
@@ -395,6 +685,9 @@
       const submitBtn = document.getElementById('submitBtn');
       const photoInput = document.getElementById('photoInput');
 
+      const challengeChanged = lastRenderedChallenge !== data.currentChallenge;
+      lastRenderedChallenge = data.currentChallenge;
+
       if (data.currentChallenge === 0) {
         status.textContent = '等待管理員開始...';
         status.className = 'status waiting';
@@ -408,15 +701,16 @@
         status.className = 'status active';
         name.textContent = ch.name;
         desc.textContent = ch.description;
-        // Unlock for new challenge
-        scoreLocked = false;
-        photoInput.value = '';
-        document.getElementById('photoPreview').style.display = 'none';
-        document.getElementById('scoreDisplay').textContent = 'Ready';
-        document.getElementById('poseInfo').textContent = '';
-        currentScore = 0;
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Submit for Current Challenge';
+        if (challengeChanged) {
+          scoreLocked = false;
+          photoInput.value = '';
+          document.getElementById('photoPreview').style.display = 'none';
+          document.getElementById('scoreDisplay').textContent = 'Ready';
+          document.getElementById('poseInfo').textContent = '';
+          currentScore = 0;
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Submit for Current Challenge';
+        }
       }
     }
 
@@ -459,6 +753,7 @@
       }
     });
 
+    initPose();
     loadState();
   </script>
 </body>
