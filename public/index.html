@@ -216,12 +216,15 @@
         container.style.display = 'none';
         return;
       }
-      img.src = url;
+      // Add cache-bust so mobile always gets latest
+      const fullUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+      img.src = fullUrl;
       container.style.display = 'block';
       try {
         await new Promise((resolve, reject) => {
           img.onload = resolve;
-          img.onerror = reject;
+          img.onerror = () => reject(new Error('Image failed to load: ' + fullUrl));
+          setTimeout(() => reject(new Error('Image load timeout')), 8000);
         });
         const result = poseLandmarker.detect(img);
         const raw = result.landmarks || [];
@@ -230,6 +233,7 @@
         console.log('Reference loaded:', referencePoses.length, 'shot type:', referenceShotType);
       } catch (err) {
         console.error('Failed to load reference', err);
+        container.innerHTML = '<div style="color:#f87171; padding:12px;">參考圖載入失敗，請刷新頁面再試</div>';
       }
     }
 
