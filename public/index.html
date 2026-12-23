@@ -200,8 +200,8 @@
       const center = shoulderCenter(pose);
       const x = center.x * img.naturalWidth;
       const y = center.y * img.naturalHeight;
-      const padX = box.width * 0.35;
-      const padY = box.height * 0.35;
+      const padX = box.width * 0.18;
+      const padY = box.height * 0.18;
       return x >= box.originX - padX && x <= box.originX + box.width + padX &&
         y >= box.originY - padY && y <= box.originY + box.height + padY;
     }
@@ -214,7 +214,7 @@
     }
 
     function detectPoseInBox(img, box) {
-      const attempts = [[0.22, 1], [0.36, 1], [0.12, 1], [0.28, 2], [0.32, 1], [0.4, 1.5]];
+      const attempts = [[0.22, 1], [0.36, 1], [0.12, 1], [0.28, 2], [0.32, 1], [0.4, 1.5], [0.25, 2.5], [0.18, 2], [0.3, 3]];
       for (const [pad, scale] of attempts) {
         const crop = padBox(box, img.naturalWidth, img.naturalHeight, pad);
         const pose = poseOnCrop(img, crop, scale);
@@ -300,23 +300,73 @@
       return poses;
     }
 
+    function detectPersonBoxes(img) {
+      if (!personDetector) return [];
+      const maxSide = Math.max(img.naturalWidth, img.naturalHeight);
+      const scales = [1];
+      if (maxSide < 1400) scales.push(1400 / maxSide);
+      const mapped = [];
+      for (const scale of scales) {
+        let source = img;
+        if (scale !== 1) {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          source = canvas;
+        }
+        for (const detection of (personDetector.detect(source).detections || [])) {
+          if ((detection.categories?.[0]?.score || 0) < 0.28) continue;
+          mapped.push({
+            categories: detection.categories,
+            boundingBox: {
+              originX: detection.boundingBox.originX / scale,
+              originY: detection.boundingBox.originY / scale,
+              width: detection.boundingBox.width / scale,
+              height: detection.boundingBox.height / scale
+            }
+          });
+        }
+      }
+      return nmsDetections(mapped).slice(0, 12).map(detection => ({
+        score: detection.categories?.[0]?.score || 0,
+        boundingBox: detection.boundingBox
+      }));
+    }
+
+    function poseNearExisting(pose, poses) {
+      const center = shoulderCenter(pose);
+      return poses.some(other => {
+        const point = shoulderCenter(other);
+        return Math.hypot(center.x - point.x, center.y - point.y) < 0.06;
+      });
+    }
+
     function detectPoses(img) {
       if (!poseLandmarker || !img?.naturalWidth) return [];
       const found = [];
+      const failedBoxes = [];
 
       if (personDetector) {
-        const detections = nmsDetections(
-          (personDetector.detect(img).detections || [])
-            .filter(d => (d.categories?.[0]?.score || 0) >= 0.32)
-        ).slice(0, 12);
+        const detections = detectPersonBoxes(img);
         for (const detection of detections) {
           const pose = detectPoseInBox(img, detection.boundingBox);
-          if (pose) found.push(pose);
+          if (pose && !poseNearExisting(pose, found)) found.push(pose);
+          else if (!pose) failedBoxes.push(detection.boundingBox);
         }
       }
 
-      found.push(...detectFullImagePoses(img));
-      return dedupePoses(found);
+      // Full-image poses are only used to recover a missed person, not to add a
+      // second skeleton on someone the crop pass already found.
+      if (!found.length || failedBoxes.length) {
+        for (const pose of detectFullImagePoses(img)) {
+          if (poseNearExisting(pose, found)) continue;
+          if (failedBoxes.length && !failedBoxes.some(box => poseBelongsToBox(pose, box, img))) continue;
+          found.push(pose);
+        }
+      }
+
+      return found;
     }
 
     function normalizePose(landmarks, mirror = false) {
@@ -388,7 +438,7 @@
           if (joint >= 23 && (!a.hipsVisible || !b.hipsVisible)) continue;
           if (joint >= 25 && (!a.kneesVisible || !b.kneesVisible)) continue;
           if (joint >= 27 && (!a.anklesVisible || !b.anklesVisible)) continue;
-          const weight = JOINT_WEIGHT[joint] || 0.5;
+          const weight = (JOINT_WEIGHT[joint] || 0.5) * Math.min(pa.v, pb.v);
           distSum += weight * Math.hypot(pa.x - pb.x, pa.y - pb.y);
           weightSum += weight;
         }
@@ -415,14 +465,18 @@
         const descScore = Math.exp(-descDist / 0.55);
 
         let score = distScore * 0.48 + descScore * 0.52;
-        if (a.hipsVisible !== b.hipsVisible) score *= 0.58;
-        if (a.anklesVisible !== b.anklesVisible) score *= 0.72;
+        if (a.hipsVisible !== b.hipsVisible) score *= 0.72;
         const armsA = Math.min(a.pts[15].v, a.pts[16].v);
         const armsB = Math.min(b.pts[15].v, b.pts[16].v);
         if ((armsA > 0.35 && armsB < 0.22) || (armsB > 0.35 && armsA < 0.22)) score *= 0.5;
         if (score > best) best = score;
       }
-      return best;
+      // Close copies stay high. Mid-range landmark noise from a real attempt
+      // should still score decently, while a different pose stays low.
+      if (best >= 0.76) return best;
+      if (best <= 0.42) return best * best * 1.15;
+      const t = (best - 0.42) / 0.34;
+      return 0.20 + t * 0.56;
     }
 
     function scoreAgainstReference(userPoses, refPoses) {
@@ -454,10 +508,19 @@
       }
 
       const poseSim = total / refPoses.length;
+      const userFits = userPoses.map(user => {
+        let best = 0;
+        for (const ref of refPoses) best = Math.max(best, poseSimilarity(ref, user));
+        return best;
+      });
+      const groupFit = userFits.reduce((sum, value) => sum + value, 0) / userFits.length;
+      const weakFraction = userFits.filter(value => value < 0.5).length / userFits.length;
+      // A group doing another routine should not keep the score of its single closest person.
+      const combined = poseSim * (1 - 0.62 * weakFraction) + groupFit * (0.62 * weakFraction);
       // Near-identical pose comparisons round to a full match; this is not a file special case.
-      const score = poseSim >= 0.985 ? 100 : Math.round(Math.pow(poseSim, 1.08) * 100);
-      const detail = `${userPoses.length} people · pose ${(poseSim * 100).toFixed(0)}% · matched ${matched}/${refPoses.length}`;
-      return { score, detail, poseSim, people: userPoses.length };
+      const score = combined >= 0.985 ? 100 : Math.round(combined * 100);
+      const detail = `${userPoses.length} people · pose ${(combined * 100).toFixed(0)}% · matched ${matched}/${refPoses.length}`;
+      return { score, detail, poseSim: combined, people: userPoses.length };
     }
 
     async function createWithFallback(factory) {
