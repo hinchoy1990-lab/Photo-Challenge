@@ -70,7 +70,7 @@
 
     const socket = io();
     let tableNumber = null;
-    let currentChallenge = 0;
+    let currentChallenge = 1;
     let mySubmissions = {};
     let poseLandmarker = null;
     let currentScore = 0;
@@ -334,15 +334,15 @@
       const photoInput = document.getElementById('photoInput');
 
       if (data.currentChallenge === 0) {
-        status.textContent = 'Waiting for admin to start the first challenge...';
+        status.textContent = '等待管理員開始...';
         status.className = 'status waiting';
-        name.textContent = 'Game not started';
+        name.textContent = '遊戲未開始';
         desc.textContent = '';
         submitBtn.disabled = true;
         document.getElementById('refContainer').style.display = 'none';
       } else {
         const ch = data.challenges[data.currentChallenge - 1];
-        status.textContent = `Challenge ${data.currentChallenge} is LIVE!`;
+        status.textContent = `挑戰 ${data.currentChallenge} 進行中！`;
         status.className = 'status active';
         name.textContent = ch.name;
         desc.textContent = ch.description;

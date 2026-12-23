@@ -27,7 +27,7 @@ const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } }); // 1
 
 // In-memory game state
 let gameState = {
-  currentChallenge: 0, // 0 = not started, 1-3 = active
+  currentChallenge: 1, // Start with challenge 1 active immediately
   challenges: [
     { id: 1, name: '挑戰 1：占士邦', description: '半身特寫，西裝領結，單手持槍靠近臉部' },
     { id: 2, name: '挑戰 2：神探俏嬌娃', description: '三人組合，踢腿與防禦動作，展現團隊氣勢' },
