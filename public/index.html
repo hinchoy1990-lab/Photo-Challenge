@@ -117,7 +117,8 @@
         totalDiff += Math.abs(anglesA[i] - anglesB[i]);
       }
       const avgDiff = totalDiff / len;
-      return Math.max(0, 1 - avgDiff / 100);
+      // More forgiving: 0-40° difference still scores high
+      return Math.max(0, 1 - avgDiff / 140);
     }
 
     function shotType(landmarks) {
