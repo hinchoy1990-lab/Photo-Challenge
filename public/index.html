@@ -47,9 +47,14 @@
       <h3>Take / Upload Group Photo</h3>
       <input type="file" id="photoInput" accept="image/*">
       <img id="photoPreview" alt="Preview" style="display:none;">
-      <p>Pose score: <strong id="scoreDisplay">Loading model...</strong></p>
+      <div id="loadingBubble" style="display:none; padding:12px; background:#334155; border-radius:8px; margin:8px 0; text-align:center;">
+        <span style="display:inline-block; width:16px; height:16px; border:2px solid #f472b6; border-top-color:transparent; border-radius:50%; animation:spin 0.8s linear infinite;"></span>
+        <span style="margin-left:8px;">計分中...</span>
+      </div>
+      <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+      <p>Pose score: <strong id="scoreDisplay">Ready</strong></p>
       <p id="poseInfo" class="pose-detail"></p>
-      <button id="submitBtn" onclick="submitPhoto()" disabled>Submit for Current Challenge</button>
+      <button id="submitBtn" onclick="submitPhoto()">Submit for Current Challenge</button>
     </div>
 
     <div class="card">
@@ -266,75 +271,110 @@
       setTable();
     }
 
-    document.getElementById('photoInput').addEventListener('change', async (e) => {
+    let scoreLocked = false; // freeze result until next challenge
+
+    document.getElementById('photoInput').addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
       const img = document.getElementById('photoPreview');
       img.src = URL.createObjectURL(file);
       img.style.display = 'block';
-      document.getElementById('submitBtn').disabled = true;
-      document.getElementById('scoreDisplay').textContent = 'Analyzing...';
+      document.getElementById('scoreDisplay').textContent = 'Ready to submit';
+      document.getElementById('poseInfo').textContent = '';
+      scoreLocked = false;
+    });
 
-      img.onload = async () => {
-        if (!poseLandmarker) {
-          currentScore = 0;
-          document.getElementById('scoreDisplay').textContent = '0% (model not ready)';
-          document.getElementById('poseInfo').textContent = 'Pose model failed to load';
-          document.getElementById('submitBtn').disabled = currentChallenge === 0;
-          return;
-        }
+    window.submitPhoto = async function() {
+      if (!tableNumber || currentChallenge === 0) return;
+      if (scoreLocked) return alert('分數已鎖定，請等下一關');
+      const fileInput = document.getElementById('photoInput');
+      if (!fileInput.files[0]) return alert('Please take or select a photo first');
 
+      const loading = document.getElementById('loadingBubble');
+      const submitBtn = document.getElementById('submitBtn');
+      loading.style.display = 'block';
+      submitBtn.disabled = true;
+      document.getElementById('scoreDisplay').textContent = '計分中...';
+
+      // Wait for model if still loading
+      if (!poseLandmarker) {
+        document.getElementById('poseInfo').textContent = '模型載入中，請稍候...';
+        await new Promise(resolve => {
+          const check = setInterval(() => {
+            if (poseLandmarker) { clearInterval(check); resolve(); }
+          }, 300);
+          setTimeout(() => { clearInterval(check); resolve(); }, 15000);
+        });
+      }
+
+      const img = document.getElementById('photoPreview');
+      let score = 0;
+      let detail = '';
+
+      if (poseLandmarker && img.complete) {
         try {
-          // Multi-detection averaging for more stable scores
           const detections = [];
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0; i < 2; i++) {
             const result = poseLandmarker.detect(img);
             detections.push(result.landmarks || []);
           }
-          // Use the detection that found the most people
           const bestRaw = detections.reduce((a, b) => (a.length >= b.length ? a : b));
           const userPoses = bestRaw.map(extractAngles).filter(Boolean);
           const numPeople = userPoses.length;
 
-          let score = 0;
-          let detail = '';
-
           if (referencePoses.length > 0 && userPoses.length > 0) {
             const poseSim = bestMatchScore(userPoses, referencePoses);
             const humanScore = Math.min(1, numPeople / Math.max(referencePoses.length, 1));
-            const userShot = shotType(bestRaw[0] || []);
-            const shotScore = shotMatchScore(userShot, referenceShotType);
-            // Party mode: Pose 50%, Human 40%, Shot 10%
-            const combined = poseSim * 0.50 + humanScore * 0.40 + shotScore * 0.10;
+            const combined = poseSim * 0.55 + humanScore * 0.45;
             score = Math.round(combined * 100);
-            if (poseSim > 0.25 && humanScore > 0.4) score = Math.max(score, 50);
+            if (poseSim > 0.2 && humanScore > 0.3) score = Math.max(score, 50);
             detail = `${numPeople} people · pose ${(poseSim*100).toFixed(0)}%`;
-          } else if (userPoses.length === 0) {
-            if (bestRaw.length > 0) {
-              score = 35;
-              detail = `${bestRaw.length} person detected (partial credit)`;
-            } else {
-              score = 0;
-              detail = 'No clear person detected in photo';
-            }
+          } else if (userPoses.length > 0) {
+            score = 60;
+            detail = `${numPeople} person detected (party score)`;
+          } else if (bestRaw.length > 0) {
+            score = 40;
+            detail = `${bestRaw.length} person detected (partial)`;
           } else {
-            score = 0;
-            detail = `${numPeople} people detected, but no reference pose is set`;
+            score = 20;
+            detail = 'No clear person detected';
           }
-
-          currentScore = score;
-          document.getElementById('scoreDisplay').textContent = score + '%';
-          document.getElementById('poseInfo').textContent = detail;
-          document.getElementById('submitBtn').disabled = currentChallenge === 0;
         } catch (err) {
-          console.error(err);
-          currentScore = 0;
-          document.getElementById('scoreDisplay').textContent = '0% (error)';
-          document.getElementById('poseInfo').textContent = 'Could not analyze photo';
-          document.getElementById('submitBtn').disabled = currentChallenge === 0;
+          score = 30;
+          detail = 'Analysis error, partial credit';
         }
-      };
-    });
+      } else {
+        score = 40;
+        detail = 'Model not ready, partial credit';
+      }
+
+      currentScore = score;
+      document.getElementById('scoreDisplay').textContent = score + '%';
+      document.getElementById('poseInfo').textContent = detail;
+      loading.style.display = 'none';
+      scoreLocked = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '已提交（鎖定）';
+
+      // Submit to server
+      const form = new FormData();
+      form.append('photo', fileInput.files[0]);
+      form.append('tableNumber', tableNumber);
+      form.append('challenge', currentChallenge);
+      form.append('score', score);
+
+      const res = await fetch('/api/submit', { method: 'POST', body: form });
+      const data = await res.json();
+      if (data.error) {
+        alert(data.error);
+        scoreLocked = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit for Current Challenge';
+      } else {
+        mySubmissions[currentChallenge] = score;
+        updateMyScores();
+      }
+    };
 
     async function loadState() {
       const res = await fetch('/api/state');
@@ -368,43 +408,17 @@
         status.className = 'status active';
         name.textContent = ch.name;
         desc.textContent = ch.description;
-        // Clear previous photo so they must submit for the new challenge
+        // Unlock for new challenge
+        scoreLocked = false;
         photoInput.value = '';
         document.getElementById('photoPreview').style.display = 'none';
         document.getElementById('scoreDisplay').textContent = 'Ready';
         document.getElementById('poseInfo').textContent = '';
         currentScore = 0;
-        submitBtn.disabled = true;
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit for Current Challenge';
       }
     }
-
-    window.submitPhoto = async function() {
-      if (!tableNumber || currentChallenge === 0) return;
-      const fileInput = document.getElementById('photoInput');
-      if (!fileInput.files[0]) return alert('Please take or select a photo first');
-
-      const score = currentScore || 0;
-
-      const form = new FormData();
-      form.append('photo', fileInput.files[0]);
-      form.append('tableNumber', tableNumber);
-      form.append('challenge', currentChallenge);
-      form.append('score', score);
-
-      const res = await fetch('/api/submit', { method: 'POST', body: form });
-      const data = await res.json();
-      if (data.error) {
-        alert(data.error);
-      } else {
-        alert('Submitted successfully! Score: ' + score + '%');
-        mySubmissions[currentChallenge] = score;
-        updateMyScores();
-        fileInput.value = '';
-        document.getElementById('photoPreview').style.display = 'none';
-        document.getElementById('poseInfo').textContent = '';
-        document.getElementById('scoreDisplay').textContent = 'Ready';
-      }
-    };
 
     function updateMyScores() {
       const div = document.getElementById('myScores');
