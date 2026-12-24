@@ -27,6 +27,7 @@ This project is ready to deploy on Render so anyone can open it on their phone.
 ## Pages
 - Players: https://your-app-name.onrender.com
 - Admin: https://your-app-name.onrender.com/admin.html
+- TV display: https://your-app-name.onrender.com/display
 
 ## Notes
 - Free tier sleeps after 15 minutes of no activity. The next person who opens the link waits about 1 minute while it wakes up.

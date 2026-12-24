@@ -43,6 +43,12 @@ let gameState = {
 
 let submissions = []; // { id, tableNumber, challenge, score, photoUrl, timestamp, valid: true }
 let kickedTables = new Set();
+let winnerAnnouncement = null; // set when admin presses 公佈得獎
+
+// TV display page
+app.get('/display', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'display.html'));
+});
 
 // Serve static files
 app.use(express.static(path.join(__dirname, 'public')));
@@ -54,8 +60,14 @@ app.get('/api/state', (req, res) => {
     currentChallenge: gameState.currentChallenge,
     challenges: gameState.challenges,
     references: gameState.references,
-    rankings: calculateRankings()
+    rankings: calculateRankings(),
+    winner: winnerAnnouncement
   });
+});
+
+// API: Current winner announcement for the TV page
+app.get('/api/winner', (req, res) => {
+  res.json({ winner: winnerAnnouncement });
 });
 
 // API: Submit photo
@@ -102,10 +114,12 @@ app.post('/api/admin/reset', (req, res) => {
   submissions = [];
   kickedTables = new Set();
   gameState.currentChallenge = 0;
+  winnerAnnouncement = null;
   // Keep references so admin doesn't have to re-upload them
   io.emit('challengeUpdate', { currentChallenge: 0 });
   io.emit('rankingsUpdate', []);
   io.emit('newSubmission', null);
+  io.emit('winnerAnnounced', null);
   res.json({ success: true, currentChallenge: 0 });
 });
 
@@ -152,6 +166,36 @@ app.get('/api/admin/submissions', (req, res) => {
   res.json(submissions.filter(s => s.valid).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)));
 });
 
+// API: Admin - announce the highest-total table on the TV page
+app.post('/api/admin/announce-winner', (req, res) => {
+  const rankings = calculateRankings();
+  if (!rankings.length) {
+    return res.status(400).json({ error: 'No scores yet' });
+  }
+
+  // Same ranking as the live leaderboard: highest total first.
+  // If totals tie, the table whose last submission was earlier is ranked first.
+  const winner = rankings[0];
+  const photos = {};
+  for (const challenge of [1, 2, 3]) {
+    const submission = submissions.find(
+      s => s.valid && s.tableNumber === winner.tableNumber && s.challenge === challenge
+    );
+    photos[challenge] = submission ? submission.photoUrl : null;
+  }
+
+  winnerAnnouncement = {
+    tableNumber: winner.tableNumber,
+    total: winner.total,
+    challenges: winner.challenges,
+    photos,
+    announcedAt: new Date().toISOString()
+  };
+
+  io.emit('winnerAnnounced', winnerAnnouncement);
+  res.json({ success: true, winner: winnerAnnouncement });
+});
+
 function calculateRankings() {
   const tableScores = {};
   submissions.filter(s => s.valid).forEach(s => {
@@ -175,6 +219,7 @@ io.on('connection', (socket) => {
   console.log('Client connected');
   socket.emit('challengeUpdate', { currentChallenge: gameState.currentChallenge });
   socket.emit('rankingsUpdate', calculateRankings());
+  socket.emit('winnerAnnounced', winnerAnnouncement);
 });
 
 const PORT = process.env.PORT || 3000;

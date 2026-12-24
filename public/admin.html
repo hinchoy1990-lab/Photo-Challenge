@@ -46,7 +46,13 @@
   <div class="card">
     <div class="status" id="currentStatus">Loading...</div>
     <button onclick="advance()">Advance to Next Challenge / Start</button>
+    <button onclick="announceWinner()">公佈得獎</button>
     <button class="danger" onclick="resetGame()">Reset Game (Clear All Data)</button>
+    <p style="color:#94a3b8; font-size:0.9rem; margin:12px 0 0 0;">
+      TV 畫面：<a href="/display" target="_blank" style="color:#f9a8d4;">/display</a>
+      · 挑戰 3 結束後請先按 Advance 回到「未開始」，停止收相，再按「公佈得獎」。
+    </p>
+    <p id="announceStatus" style="color:#34d399; margin:8px 0 0 0;"></p>
   </div>
 
   <div class="card">
@@ -95,6 +101,17 @@
         renderReferences();
       }
       renderLeaderboard(data.rankings || []);
+      renderAnnounceStatus(data.winner);
+    }
+
+    function renderAnnounceStatus(winner) {
+      const el = document.getElementById('announceStatus');
+      if (!el) return;
+      if (winner && winner.tableNumber) {
+        el.textContent = `已公佈得獎：第 ${winner.tableNumber} 枱（總分 ${winner.total}）`;
+      } else {
+        el.textContent = '';
+      }
     }
 
     function renderLeaderboard(rankings) {
@@ -215,6 +232,17 @@
       loadState();
     }
 
+    async function announceWinner() {
+      const res = await fetch('/api/admin/announce-winner', { method: 'POST' });
+      const data = await res.json();
+      if (data.error) {
+        alert(data.error);
+        return;
+      }
+      renderAnnounceStatus(data.winner);
+      alert(`已公佈得獎：第 ${data.winner.tableNumber} 枱`);
+    }
+
     async function resetGame() {
       if (!confirm('Reset the entire game and clear ALL submissions, scores, and photos?')) return;
       await fetch('/api/admin/reset', { method: 'POST' });
@@ -236,6 +264,7 @@
     socket.on('newSubmission', () => { loadSubmissions(); loadState(); });
     socket.on('challengeUpdate', () => loadState());
     socket.on('referenceUpdate', () => loadState());
+    socket.on('winnerAnnounced', (winner) => renderAnnounceStatus(winner));
 
     loadState();
     loadSubmissions();
